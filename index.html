@@ -1,0 +1,1291 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>llmcalc</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<style>
+  input[type=number], input[type=text], select, textarea {
+    @apply px-2 py-1 border rounded text-sm;
+  }
+  textarea { @apply font-mono text-xs; }
+  th { @apply bg-gray-100 font-semibold; }
+  th, td { @apply border px-3 py-1.5 text-left text-sm; }
+  .step { @apply bg-white rounded-lg shadow p-5 mb-4; }
+  .step-num {
+    @apply inline-flex items-center justify-center w-7 h-7 rounded-full
+           bg-blue-600 text-white text-sm font-bold mr-2;
+  }
+  .label { @apply text-sm font-medium text-gray-700; }
+  .hint { @apply text-xs text-gray-500; }
+  .info-box { @apply bg-gray-50 border border-gray-200 rounded p-3; }
+  .warn-box { @apply bg-yellow-50 border border-yellow-300 rounded p-3 text-sm text-yellow-900; }
+  .error-box { @apply bg-red-50 border border-red-300 rounded p-3 text-sm text-red-900; }
+  .formula { @apply font-mono text-xs bg-white border border-gray-200 rounded px-2 py-1 inline-block; }
+  .metric-label { @apply text-xs text-gray-600; }
+  .metric-value { @apply text-lg font-mono font-semibold text-gray-900; }
+  .kv-bar { @apply h-5 rounded inline-block align-middle; }
+  .arch-param { @apply text-xs text-gray-600; font-family: monospace; }
+  details > summary { @apply cursor-pointer text-xs text-blue-600 hover:underline; }
+  .tab-btn { @apply px-3 py-1 text-sm border rounded cursor-pointer; }
+  .tab-btn.active { @apply bg-blue-600 text-white border-blue-600; }
+  .tab-btn:not(.active) { @apply bg-white text-gray-700 hover:bg-gray-100; }
+
+  /* Topology - 全部用纯 CSS 不依赖 @apply */
+  .machine-box {
+    background: #f1f5f9; border: 2px solid #94a3b8;
+    border-radius: 8px; padding: 16px; position: relative; margin-top: 14px;
+  }
+  .machine-title {
+    position: absolute; top: -12px; left: 16px;
+    background: #64748b; color: white; font-size: 12px;
+    padding: 2px 8px; border-radius: 4px;
+  }
+  .instance-box {
+    background: white; border: 2px solid; border-radius: 6px;
+    padding: 8px; flex: 1; min-width: 0;
+  }
+  .instance-title {
+    font-size: 12px; font-weight: 600; margin-bottom: 4px;
+  }
+  .gpu-box {
+    border: 1px solid; border-radius: 4px;
+    font-size: 11px; padding: 4px;
+    text-align: center; font-family: monospace; min-width: 52px;
+  }
+</style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+<div style="max-width: 1600px; margin: 0 auto; padding: 24px;">
+
+<h1 class="text-2xl font-bold mb-1">llmcalc</h1>
+<p class="text-gray-600 mb-6 text-sm">5 步算出 agentic workload 下的网络带宽需求（派生值全部从架构参数现算）</p>
+
+<!-- 两栏布局 -->
+<div style="display: flex; gap: 20px; align-items: flex-start;">
+
+<!-- 左栏：Steps 1-5 -->
+<div style="flex: 1; min-width: 0;">
+
+<!-- Step 1: 模型 -->
+<div class="step">
+  <h2 class="text-lg font-semibold mb-4"><span class="step-num">1</span>选模型 / 粘贴 config.json</h2>
+  <div class="flex gap-2 mb-3">
+    <button class="tab-btn active" data-tab="preset">预设模型</button>
+    <button class="tab-btn" data-tab="json">粘贴 config.json</button>
+  </div>
+  <div id="tab-preset" class="tab-content">
+    <div class="grid grid-cols-3 gap-4 mb-3">
+      <div>
+        <div class="label mb-1">模型</div>
+        <select id="modelId" class="w-full"></select>
+      </div>
+      <div>
+        <div class="label mb-1">KV 精度（部署选择）</div>
+        <select id="kvPrecisionMode" class="w-full"></select>
+      </div>
+      <div>
+        <div class="label mb-1">权重精度</div>
+        <select id="weightPrecision" class="w-full">
+          <option value="fp8">FP8 (1B/param)</option>
+          <option value="fp4">FP4 (0.5B/param)</option>
+          <option value="bf16">BF16 (2B/param)</option>
+        </select>
+      </div>
+    </div>
+  </div>
+  <div id="tab-json" class="tab-content hidden">
+    <div class="grid grid-cols-3 gap-4 mb-3">
+      <div class="col-span-2">
+        <div class="label mb-1">粘贴 HuggingFace config.json</div>
+        <textarea id="configJsonInput" rows="8" class="w-full" placeholder='{"num_hidden_layers": 78, "hidden_size": 6144, ...}'></textarea>
+      </div>
+      <div>
+        <div class="label mb-1">解析后</div>
+        <div id="parseResult" class="info-box text-sm min-h-[140px]">粘贴后点击下方按钮</div>
+        <button onclick="parseConfigJson()" class="mt-2 bg-blue-600 text-white text-sm px-3 py-1 rounded hover:bg-blue-700">解析</button>
+        <button onclick="loadDeepSeekExample()" class="mt-2 ml-1 bg-gray-500 text-white text-sm px-3 py-1 rounded hover:bg-gray-600">示例</button>
+      </div>
+    </div>
+  </div>
+  <div id="modelInfo"></div>
+</div>
+
+<!-- Step 2: 部署（简化） -->
+<div class="step">
+  <h2 class="text-lg font-semibold mb-4"><span class="step-num">2</span>部署配置</h2>
+  <div class="grid grid-cols-3 gap-4 mb-4">
+    <div>
+      <div class="label mb-1">GPUs per instance</div>
+      <input type="number" id="gpusPerInstance" value="8" min="1" class="w-full">
+      <div class="hint mt-1">单个模型实例用多少 GPU（TP×PP 之类的聚合）</div>
+    </div>
+    <div>
+      <div class="label mb-1">Instances per machine (DP)</div>
+      <input type="number" id="dp" value="1" min="1" class="w-full">
+      <div class="hint mt-1">一台机器跑几个独立实例</div>
+    </div>
+    <div>
+      <div class="label mb-1">GPUs per machine (推导)</div>
+      <div id="gpusPerMachine" class="info-box font-mono text-lg py-2">8</div>
+    </div>
+  </div>
+  <div id="deploymentInfo"></div>
+</div>
+
+<!-- Step 3: 硬件 + 显存可视化 -->
+<div class="step">
+  <h2 class="text-lg font-semibold mb-4"><span class="step-num">3</span>硬件</h2>
+  <div class="grid grid-cols-4 gap-4 mb-4">
+    <div>
+      <div class="label mb-1">GPU 型号</div>
+      <select id="gpuPreset" class="w-full"></select>
+    </div>
+    <div>
+      <div class="label mb-1">单卡 Peak FP8 dense (PFLOPS)</div>
+      <input type="number" id="peakPerGpu" value="4.5" step="0.1" class="w-full">
+    </div>
+    <div>
+      <div class="label mb-1">单卡 HBM (GB)</div>
+      <input type="number" id="hbmPerGpu" value="288" step="1" class="w-full">
+    </div>
+    <div>
+      <div class="label mb-1">MFU</div>
+      <input type="number" id="mfu" value="0.4" step="0.05" min="0" max="1" class="w-full">
+    </div>
+  </div>
+  <div id="hardwareInfo"></div>
+</div>
+
+<!-- Step 4: Workload -->
+<div class="step">
+  <h2 class="text-lg font-semibold mb-4"><span class="step-num">4</span>Workload</h2>
+  <div class="mb-3">
+    <button onclick="loadPresetWorkload()" class="bg-blue-600 text-white text-sm px-3 py-1.5 rounded hover:bg-blue-700">📦 加载预置 5 桶</button>
+    <button onclick="addBucket()" class="bg-gray-600 text-white text-sm px-3 py-1.5 rounded hover:bg-gray-700 ml-2">+ 加桶</button>
+    <button onclick="clearBuckets()" class="bg-red-500 text-white text-sm px-3 py-1.5 rounded hover:bg-red-600 ml-2">清空</button>
+  </div>
+  <table class="w-full mb-4">
+    <thead><tr><th>桶名</th><th>T (tokens)</th><th>命中率 h</th><th class="w-16">操作</th></tr></thead>
+    <tbody id="bucketRows"></tbody>
+  </table>
+  <div id="workloadInfo"></div>
+</div>
+
+<!-- Step 5: h_local + 图表 -->
+<div class="step">
+  <h2 class="text-lg font-semibold mb-4"><span class="step-num">5</span>本地命中率 & 最终带宽</h2>
+  <div id="hLocalChips" class="flex flex-wrap gap-2 mb-3"></div>
+  <div class="flex gap-2 mb-4">
+    <input type="number" id="newHLocal" step="0.05" min="0" max="1" placeholder="0.85" class="w-24">
+    <button onclick="addHLocal()" class="bg-blue-600 text-white text-sm px-3 py-1 rounded hover:bg-blue-700">+ 加</button>
+    <button onclick="loadDefaultHLocal()" class="bg-gray-500 text-white text-sm px-3 py-1 rounded hover:bg-gray-600">重置默认</button>
+  </div>
+  <div class="flex gap-2 mb-3">
+    <button class="tab-btn active" data-view="instance">单实例 BW</button>
+    <button class="tab-btn" data-view="machine">单机 BW（× DP）</button>
+    <button onclick="exportCSV()" class="bg-green-600 text-white text-sm px-3 py-1 rounded hover:bg-green-700 ml-auto">导出 CSV</button>
+  </div>
+
+  <!-- Chart 可视化 -->
+  <div class="info-box mb-4">
+    <div class="metric-label mb-2">📊 每桶带宽构成</div>
+    <canvas id="bwChart" style="max-height: 350px"></canvas>
+  </div>
+
+  <div class="overflow-x-auto">
+    <table class="w-full" id="resultTable"></table>
+  </div>
+</div>
+
+<!-- 左栏结束 -->
+</div>
+
+<!-- 右栏：流量一览（sticky） -->
+<div style="flex: 1; min-width: 0; position: sticky; top: 20px; max-height: calc(100vh - 40px); overflow-y: auto; align-self: flex-start;">
+  <div class="step" style="margin-bottom: 0;">
+    <h2 class="text-lg font-semibold mb-3">📊 流量一览 <span class="text-sm font-normal text-gray-500">（实时）</span></h2>
+    <div class="flex gap-3 mb-3">
+      <div style="flex: 1;">
+        <div class="label mb-1">查看桶</div>
+        <select id="vizBucket" class="w-full"></select>
+      </div>
+      <div>
+        <div class="label mb-1">h_local</div>
+        <select id="vizHLocal" class="w-full"></select>
+      </div>
+    </div>
+    <div id="overviewViz"></div>
+  </div>
+</div>
+
+<!-- flex row 结束 -->
+</div>
+
+</div>
+
+<script>
+// ==========================================
+// 预设模型
+// ==========================================
+const MODELS = {
+  "glm-5": {
+    displayName: "GLM-5",
+    architecture: "MLA + DSA + MoE",
+    computeType: "mla_dsa",
+    arch: {
+      num_layers: 78, hidden_size: 6144, vocab_size: 154880,
+      num_heads: 64, q_lora_rank: 2048, kv_lora_rank: 512,
+      qk_nope_dim: 192, qk_rope_dim: 64, qk_head_dim: 256, v_head_dim: 256,
+      index_n_heads: 32, index_head_dim: 128, index_topk: 2048,
+      n_routed: 256, n_shared: 1, experts_per_tok: 8,
+      moe_intermediate: 2048, dense_intermediate: 12288, first_k_dense: 3
+    },
+    defaultDeploy: { gpusPerInstance: 8, dp: 1 }
+  }
+};
+
+const KV_PRECISION_PRESETS = {
+  "mla_dsa": {
+    "production": { label: "Production (MLA latent FP8 + rope BF16 + DSA FP8)", spec: { latent: "fp8", rope: "bf16", dsa: "fp8" } },
+    "bf16":       { label: "全 BF16 (理论上限)", spec: { latent: "bf16", rope: "bf16", dsa: "bf16" } },
+    "fp8":        { label: "全 FP8 (激进)", spec: { latent: "fp8", rope: "fp8", dsa: "fp8" } }
+  },
+  "hybrid_gqa": {
+    "bf16":       { label: "BF16 (vLLM 默认)", spec: "bf16" },
+    "fp8":        { label: "FP8 (kv_cache_dtype=fp8)", spec: "fp8" }
+  }
+};
+
+const GPUS = {
+  "b300": { name: "NVIDIA B300", peak: 4.5, hbm: 288 },
+  "b200": { name: "NVIDIA B200", peak: 5, hbm: 192 },
+  "h200": { name: "NVIDIA H200", peak: 2, hbm: 141 },
+  "h100": { name: "NVIDIA H100", peak: 2, hbm: 80 },
+  "a100": { name: "NVIDIA A100 (BF16)", peak: 0.31, hbm: 80 },
+  "tpu-v5p": { name: "TPU v5p", peak: 0.459, hbm: 96 },
+  "tpu-v6": { name: "TPU v6 (est.)", peak: 0.9, hbm: 96 },
+  "custom": { name: "自定义", peak: 4.5, hbm: 288 }
+};
+
+const DEFAULT_BUCKETS = [
+  { name: "32k",  T: 16384,  h: 0.85 },
+  { name: "64k",  T: 32768,  h: 0.90 },
+  { name: "128k", T: 65536,  h: 0.93 },
+  { name: "256k", T: 131072, h: 0.95 },
+  { name: "512k", T: 262144, h: 0.98 }
+];
+
+// ==========================================
+// State
+// ==========================================
+let state = {
+  modelId: "glm-5", kvPrecisionMode: "production",
+  customArch: null, customCompute: null,
+  gpusPerInstance: 8, dp: 1,
+  gpuPresetId: "b300", peakPerGpu: 4.5, hbmPerGpu: 288, mfu: 0.4,
+  weightPrecision: "fp8",
+  buckets: DEFAULT_BUCKETS.map(b => ({...b})),
+  hLocalValues: [0.6, 0.7, 0.8, 0.9],
+  viewMode: "instance"
+};
+
+let bwChart = null;
+
+// ==========================================
+// Helpers
+// ==========================================
+function precBytes(p) { return p === "fp8" ? 1 : p === "bf16" ? 2 : p === "fp4" ? 0.5 : 2; }
+
+function getActiveModel() {
+  if (state.customArch) {
+    return {
+      displayName: "Custom",
+      architecture: `自定义 (${state.customCompute})`,
+      computeType: state.customCompute,
+      arch: state.customArch
+    };
+  }
+  return MODELS[state.modelId];
+}
+
+function getKvPrecision() {
+  const m = getActiveModel();
+  const presets = KV_PRECISION_PRESETS[m.computeType];
+  if (!presets) return null;
+  return presets[state.kvPrecisionMode]?.spec || Object.values(presets)[0].spec;
+}
+
+// ==========================================
+// 核心计算
+// ==========================================
+function computeKV(model) {
+  const a = model.arch;
+  const prec = getKvPrecision();
+  if (model.computeType === "mla_dsa") {
+    const lb = a.kv_lora_rank * precBytes(prec.latent);
+    const rb = a.qk_rope_dim * precBytes(prec.rope);
+    const db = a.index_head_dim * precBytes(prec.dsa);
+    return {
+      totalBytes: (lb + rb + db) * a.num_layers,
+      breakdown: [
+        { name: `MLA latent (${prec.latent.toUpperCase()})`, bytes: lb * a.num_layers, color: "bg-blue-500",
+          formula: `${a.kv_lora_rank} × ${precBytes(prec.latent)}B × ${a.num_layers}L` },
+        { name: `MLA rope (${prec.rope.toUpperCase()})`, bytes: rb * a.num_layers, color: "bg-yellow-500",
+          formula: `${a.qk_rope_dim} × ${precBytes(prec.rope)}B × ${a.num_layers}L` },
+        { name: `DSA index (${prec.dsa.toUpperCase()})`, bytes: db * a.num_layers, color: "bg-purple-500",
+          formula: `${a.index_head_dim} × ${precBytes(prec.dsa)}B × ${a.num_layers}L` }
+      ]
+    };
+  }
+  if (model.computeType === "hybrid_gqa") {
+    const fullLayers = a.n_full_layers + a.n_mtp;
+    const pb = precBytes(prec);
+    const per = 2 * a.num_kv_heads * a.head_dim * pb;
+    return {
+      totalBytes: per * fullLayers,
+      breakdown: [{ name: `Full-attn KV (${prec.toUpperCase()})`, bytes: per * fullLayers, color: "bg-blue-500",
+        formula: `2 × ${a.num_kv_heads}KV × ${a.head_dim}d × ${pb}B × ${fullLayers}L` }]
+    };
+  }
+}
+
+function computeArchStats(model) {
+  const a = model.arch;
+  if (model.computeType === "mla_dsa") {
+    const qa = a.hidden_size * a.q_lora_rank;
+    const qb = a.q_lora_rank * a.num_heads * a.qk_head_dim;
+    const kva = a.hidden_size * (a.kv_lora_rank + a.qk_rope_dim);
+    const kvb = a.kv_lora_rank * a.num_heads * (a.qk_nope_dim + a.v_head_dim);
+    const oproj = a.num_heads * a.v_head_dim * a.hidden_size;
+    const attnPerLayer = qa + qb + kva + kvb + oproj;
+    const dsaPerLayer = 2 * a.hidden_size * a.index_n_heads * a.index_head_dim;
+    const denseFFN = 3 * a.hidden_size * a.dense_intermediate;
+    const expert = 3 * a.hidden_size * a.moe_intermediate;
+    const router = a.hidden_size * a.n_routed;
+    const moeActive = a.experts_per_tok * expert + a.n_shared * expert + router;
+    const moeTotal = a.n_routed * expert + a.n_shared * expert + router;
+    const lmHead = a.vocab_size * a.hidden_size;
+    const embed = a.vocab_size * a.hidden_size;
+    const moeLayers = a.num_layers - a.first_k_dense;
+
+    const linearFlops = 2 * ((attnPerLayer + dsaPerLayer) * a.num_layers +
+      denseFFN * a.first_k_dense + moeActive * moeLayers + lmHead);
+    const mlaAbsDim = a.kv_lora_rank + a.qk_rope_dim + a.kv_lora_rank;
+    const mlaBoundedFlops = 2 * a.num_heads * mlaAbsDim * a.num_layers * a.index_topk;
+
+    const activeParams = (attnPerLayer + dsaPerLayer) * a.num_layers +
+                         denseFFN * a.first_k_dense + moeActive * moeLayers + lmHead + embed;
+    const totalParams = (attnPerLayer + dsaPerLayer) * a.num_layers +
+                        denseFFN * a.first_k_dense + moeTotal * moeLayers + lmHead + embed;
+
+    const lGF = linearFlops / 1e9;
+    const mGF = mlaBoundedFlops / 1e9;
+    return {
+      linearConst: lGF + mGF,
+      linearGF: lGF, mlaBoundedGF: mGF,
+      activeParams, totalParams,
+      linearBreakdown: [
+        { name: "Attention projections (MLA)", gf: 2 * attnPerLayer * a.num_layers / 1e9 },
+        { name: "DSA indexer projections", gf: 2 * dsaPerLayer * a.num_layers / 1e9 },
+        { name: "Dense FFN", gf: 2 * denseFFN * a.first_k_dense / 1e9 },
+        { name: "MoE FFN (active)", gf: 2 * moeActive * moeLayers / 1e9 },
+        { name: "LM head", gf: 2 * lmHead / 1e9 },
+        { name: "MLA bounded attn body", gf: mGF, note: `顶到 ${a.index_topk}` }
+      ],
+      posCoef: 2 * a.index_n_heads * a.index_head_dim * a.num_layers / 1e9
+    };
+  }
+  if (model.computeType === "hybrid_gqa") {
+    const gate = a.attn_output_gate ? 1 : 0;
+    const qkvDim = a.num_heads * a.head_dim;
+    const kvDim = a.num_kv_heads * a.head_dim;
+    const fullPerLayer = a.hidden_size * qkvDim + 2 * a.hidden_size * kvDim +
+                         qkvDim * a.hidden_size + gate * qkvDim * a.hidden_size;
+    const linVDim = a.lin_v_heads * a.lin_head_dim;
+    const linKDim = a.lin_k_heads * a.lin_head_dim;
+    const linearAttnPerLayer = 2 * a.hidden_size * linVDim + a.hidden_size * linKDim +
+                               linVDim * a.hidden_size + a.hidden_size * linVDim;
+    const expert = 3 * a.hidden_size * a.moe_intermediate;
+    const sharedExp = 3 * a.hidden_size * a.shared_intermediate;
+    const router = a.hidden_size * a.n_routed;
+    const moeActive = a.experts_per_tok * expert + a.n_shared * sharedExp + router;
+    const moeTotal = a.n_routed * expert + a.n_shared * sharedExp + router;
+    const lmHead = a.vocab_size * a.hidden_size;
+    const embed = a.vocab_size * a.hidden_size;
+    const totalFullLayers = a.n_full_layers + a.n_mtp;
+
+    const linearFlops = 2 * (fullPerLayer * totalFullLayers +
+      linearAttnPerLayer * a.n_linear_layers + moeActive * a.num_layers + lmHead);
+    const activeParams = fullPerLayer * totalFullLayers +
+                         linearAttnPerLayer * a.n_linear_layers +
+                         moeActive * a.num_layers + lmHead + embed;
+    const totalParams = fullPerLayer * totalFullLayers +
+                        linearAttnPerLayer * a.n_linear_layers +
+                        moeTotal * a.num_layers + lmHead + embed;
+    const lGF = linearFlops / 1e9;
+    return {
+      linearConst: lGF, linearGF: lGF, mlaBoundedGF: 0,
+      activeParams, totalParams,
+      linearBreakdown: [
+        { name: "Full-attention projections", gf: 2 * fullPerLayer * totalFullLayers / 1e9 },
+        { name: "Linear-attention projections (GDN)", gf: 2 * linearAttnPerLayer * a.n_linear_layers / 1e9 },
+        { name: "MoE FFN (active)", gf: 2 * moeActive * a.num_layers / 1e9 },
+        { name: "LM head", gf: 2 * lmHead / 1e9 }
+      ],
+      posCoef: 2 * qkvDim * totalFullLayers / 1e9
+    };
+  }
+}
+
+function deriveModelConstants(model) {
+  const kv = computeKV(model);
+  const s = computeArchStats(model);
+  return {
+    kvPerTokenBytes: kv.totalBytes,
+    kvPerTokenKB: kv.totalBytes / 1024,
+    kvBreakdown: kv.breakdown,
+    linearConst: s.linearConst,
+    linearBreakdown: s.linearBreakdown,
+    activeParamsB: s.activeParams / 1e9,
+    totalParamsB: s.totalParams / 1e9,
+    weightBytesPerInstance: s.totalParams * precBytes(state.weightPrecision),
+    posCoef: s.posCoef
+  };
+}
+
+// ==========================================
+// Config.json 解析
+// ==========================================
+function detectArchType(cfg) {
+  const t = cfg.text_config || cfg;
+  if (t.layer_types) return "hybrid_gqa";
+  if (t.kv_lora_rank && t.index_head_dim) return "mla_dsa";
+  if (t.kv_lora_rank) return "mla";
+  return "gqa";
+}
+
+function parseConfigJson() {
+  const raw = document.getElementById("configJsonInput").value;
+  const result = document.getElementById("parseResult");
+  try {
+    const cfg = JSON.parse(raw);
+    const archType = detectArchType(cfg);
+    const t = cfg.text_config || cfg;
+    let arch;
+    if (archType === "mla_dsa") {
+      arch = {
+        num_layers: t.num_hidden_layers, hidden_size: t.hidden_size, vocab_size: t.vocab_size,
+        num_heads: t.num_attention_heads, q_lora_rank: t.q_lora_rank, kv_lora_rank: t.kv_lora_rank,
+        qk_nope_dim: t.qk_nope_head_dim, qk_rope_dim: t.qk_rope_head_dim,
+        qk_head_dim: (t.qk_nope_head_dim || 0) + (t.qk_rope_head_dim || 0),
+        v_head_dim: t.v_head_dim,
+        index_n_heads: t.index_n_heads, index_head_dim: t.index_head_dim, index_topk: t.index_topk || 2048,
+        n_routed: t.n_routed_experts || t.num_experts, n_shared: t.n_shared_experts || 0,
+        experts_per_tok: t.num_experts_per_tok,
+        moe_intermediate: t.moe_intermediate_size, dense_intermediate: t.intermediate_size,
+        first_k_dense: t.first_k_dense_replace || 0
+      };
+    } else if (archType === "hybrid_gqa") {
+      const fl = (t.layer_types || []).filter(x => x === "full_attention").length;
+      const ll = (t.layer_types || []).filter(x => x === "linear_attention").length;
+      arch = {
+        num_layers: t.num_hidden_layers, n_full_layers: fl, n_linear_layers: ll,
+        n_mtp: t.mtp_num_hidden_layers || 0,
+        hidden_size: t.hidden_size, vocab_size: t.vocab_size,
+        num_heads: t.num_attention_heads, num_kv_heads: t.num_key_value_heads, head_dim: t.head_dim,
+        partial_rotary_factor: t.partial_rotary_factor || 1.0,
+        attn_output_gate: !!t.attn_output_gate,
+        lin_k_heads: t.linear_num_key_heads || 0, lin_v_heads: t.linear_num_value_heads || 0,
+        lin_head_dim: t.linear_key_head_dim || 128, lin_conv_kernel: t.linear_conv_kernel_dim || 4,
+        n_routed: t.num_experts || 0, n_shared: 1, experts_per_tok: t.num_experts_per_tok || 1,
+        moe_intermediate: t.moe_intermediate_size || t.intermediate_size,
+        shared_intermediate: t.shared_expert_intermediate_size || t.intermediate_size
+      };
+    } else {
+      result.innerHTML = `<div class="text-red-600">暂不支持的架构：${archType}</div>`;
+      return;
+    }
+    state.customArch = arch;
+    state.customCompute = archType;
+    result.innerHTML = `
+      <div class="text-green-600 font-semibold mb-2">✓ 解析成功</div>
+      <div class="text-xs">架构族：<b>${archType}</b></div>
+      <div class="text-xs">层数：${arch.num_layers} · Hidden：${arch.hidden_size}</div>
+    `;
+    renderAll();
+  } catch (e) {
+    result.innerHTML = `<div class="text-red-600">JSON 解析失败：${e.message}</div>`;
+  }
+}
+
+function loadDeepSeekExample() {
+  const ex = {
+    num_hidden_layers: 61, hidden_size: 7168, vocab_size: 129280,
+    num_attention_heads: 128, q_lora_rank: 1536, kv_lora_rank: 512,
+    qk_nope_head_dim: 128, qk_rope_head_dim: 64, v_head_dim: 128,
+    index_n_heads: 64, index_head_dim: 128, index_topk: 2048,
+    num_experts: 256, n_shared_experts: 1, num_experts_per_tok: 8,
+    moe_intermediate_size: 2048, intermediate_size: 18432, first_k_dense_replace: 3
+  };
+  document.getElementById("configJsonInput").value = JSON.stringify(ex, null, 2);
+  parseConfigJson();
+}
+
+// ==========================================
+// Bucket / Throughput 计算
+// ==========================================
+function perTokenFLOPs(T, h) {
+  const d = deriveModelConstants(getActiveModel());
+  const avgPos = T * (1 + h) / 2;
+  return d.linearConst + d.posCoef * avgPos;
+}
+
+function getComputeContext() {
+  const gpusPerInstance = state.gpusPerInstance;
+  const peakPerInstance = gpusPerInstance * state.peakPerGpu;
+  const effPeakPerInstance = peakPerInstance * state.mfu;
+  const gpusPerMachine = gpusPerInstance * state.dp;
+  return { gpusPerInstance, peakPerInstance, effPeakPerInstance, gpusPerMachine };
+}
+
+function computeBucket(b) {
+  const d = deriveModelConstants(getActiveModel());
+  const ctx = getComputeContext();
+  const T = b.T, h = b.h;
+  const avgPos = T * (1 + h) / 2;
+  const G = perTokenFLOPs(T, h);
+  const X = ctx.effPeakPerInstance * 1e6 / G;
+  const amp = h / (1 - h);
+  const writeBW = X * d.kvPerTokenKB / 1048576;
+  const readRawBW = writeBW * amp;
+  const extRead = state.hLocalValues.map(hl => ({ hLocal: hl, bw: readRawBW * (1 - hl) }));
+  return { ...b, avgPos, G, X, amp, writeBW, readRawBW, extRead };
+}
+
+// ==========================================
+// Render: Step 1 模型
+// ==========================================
+function renderModelInfo() {
+  const m = getActiveModel();
+  const d = deriveModelConstants(m);
+  const a = m.arch;
+  const maxKB = d.kvPerTokenKB;
+  const kvBars = d.kvBreakdown.map(k => {
+    const kb = k.bytes / 1024;
+    const pctPx = Math.max(20, kb / maxKB * 250);
+    return `<div class="flex items-center gap-2 mb-1">
+      <div class="${k.color} kv-bar" style="width:${pctPx}px"></div>
+      <span class="text-sm"><b>${k.name}</b>: ${kb.toFixed(2)} KB
+        <span class="font-mono text-xs text-gray-600">= ${k.formula}</span></span>
+    </div>`;
+  }).join("");
+
+  const flopsRows = d.linearBreakdown.map(f =>
+    `<tr><td>${f.name}${f.note ? ` <span class="hint">(${f.note})</span>` : ""}</td>
+     <td class="font-mono text-right">${f.gf.toFixed(2)}</td></tr>`
+  ).join("");
+
+  const archDisplay = Object.entries(a)
+    .filter(([k, v]) => typeof v !== "object")
+    .map(([k, v]) => `<span class="arch-param">${k}=${v}</span>`).join(" · ");
+
+  const posExplain = m.computeType === "mla_dsa"
+    ? `DSA: 2 × ${a.index_n_heads} × ${a.index_head_dim} × ${a.num_layers}L / 10⁹ = ${(d.posCoef * 1e4).toFixed(2)}×10⁻⁴`
+    : `Full-attn: 2 × ${a.num_heads}h × ${a.head_dim}d × ${a.n_full_layers + a.n_mtp}L / 10⁹ = ${(d.posCoef * 1e4).toFixed(2)}×10⁻⁴`;
+
+  document.getElementById("modelInfo").innerHTML = `
+  <div class="grid grid-cols-3 gap-4">
+    <div class="info-box col-span-2">
+      <div class="metric-label mb-2">📐 架构</div>
+      <div class="text-sm space-y-1">
+        <div><b>${m.displayName}</b> · ${m.architecture}</div>
+        <div>层数 <span class="font-mono">${a.num_layers}</span>
+          · Hidden <span class="font-mono">${a.hidden_size}</span>
+          · 总参数 <span class="font-mono">${d.totalParamsB.toFixed(1)}B</span>
+          · 激活 <span class="font-mono">${d.activeParamsB.toFixed(1)}B</span>
+          · 权重 ${state.weightPrecision.toUpperCase()} = <span class="font-mono">${(d.weightBytesPerInstance / 1073741824).toFixed(1)} GiB/instance</span></div>
+      </div>
+      <details class="mt-2"><summary>展开 arch params</summary><div class="mt-1">${archDisplay}</div></details>
+    </div>
+    <div class="info-box">
+      <div class="metric-label mb-2">💾 KV per Token = <span class="font-mono">${d.kvPerTokenKB.toFixed(2)} KB</span></div>
+      ${kvBars}
+    </div>
+  </div>
+  <div class="info-box mt-3">
+    <div class="metric-label mb-2">⚡ Prefill FLOPs 构成</div>
+    <div class="grid grid-cols-2 gap-4">
+      <div>
+        <div class="text-xs font-semibold mb-1">常数部分</div>
+        <table class="w-full text-xs">
+          <thead><tr><th>组件</th><th class="text-right">GFLOPs/tok</th></tr></thead>
+          <tbody>${flopsRows}
+            <tr class="font-semibold bg-blue-50">
+              <td>合计 (Linear Const)</td>
+              <td class="text-right font-mono">${d.linearConst.toFixed(2)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <div class="text-xs font-semibold mb-1">位置相关部分</div>
+        <div class="text-xs mb-2">${posExplain}</div>
+        <div class="text-xs">每 token FLOPs = <span class="formula">${d.linearConst.toFixed(2)} + ${(d.posCoef * 1e4).toFixed(2)}×10⁻⁴ × avg_pos</span></div>
+        <div class="text-xs mt-1">avg_pos = T × (1+h)/2</div>
+      </div>
+    </div>
+  </div>
+  `;
+}
+
+// ==========================================
+// Render: Step 2 部署（拓扑图）
+// ==========================================
+function renderDeploymentInfo() {
+  const m = getActiveModel();
+  const ctx = getComputeContext();
+  document.getElementById("gpusPerMachine").textContent = ctx.gpusPerMachine;
+
+  // KV sharding note
+  let kvShardingNote = "";
+  if (m.computeType === "mla_dsa") {
+    kvShardingNote = `MLA: KV latent 跨所有 GPU 复制（无法按 head 分片）`;
+  } else if (m.computeType === "hybrid_gqa") {
+    const shardFactor = Math.min(state.gpusPerInstance, m.arch.num_kv_heads);
+    kvShardingNote = `GQA: KV 最多分到 ${shardFactor} 个 rank (num_kv_heads=${m.arch.num_kv_heads})`;
+  }
+
+  // 拓扑图
+  const instances = [];
+  for (let i = 0; i < state.dp; i++) {
+    const gpus = [];
+    const startGpu = i * state.gpusPerInstance;
+    for (let g = 0; g < state.gpusPerInstance; g++) {
+      gpus.push(`<div class="gpu-box" style="border-color:${instanceColor(i, 0.7)}; background:${instanceColor(i, 0.1)};">
+        GPU ${startGpu + g}
+      </div>`);
+    }
+    instances.push(`
+      <div class="instance-box" style="border-color:${instanceColor(i, 0.7)};">
+        <div class="instance-title" style="color:${instanceColor(i, 0.9)}">Instance ${i+1} (${state.gpusPerInstance} GPU)</div>
+        <div class="grid gap-1" style="grid-template-columns: repeat(${Math.min(state.gpusPerInstance, 4)}, 1fr)">
+          ${gpus.join("")}
+        </div>
+      </div>
+    `);
+  }
+
+  document.getElementById("deploymentInfo").innerHTML = `
+    <div class="machine-box mb-3">
+      <div class="machine-title">Machine (${ctx.gpusPerMachine} GPU 总计)</div>
+      <div class="flex flex-wrap gap-2 mt-2">${instances.join("")}</div>
+    </div>
+    <div class="info-box text-xs">
+      <b>KV 分片</b>：${kvShardingNote}
+    </div>
+  `;
+}
+
+function instanceColor(i, alpha = 1) {
+  const colors = [
+    [59, 130, 246],   // blue
+    [16, 185, 129],   // green
+    [245, 158, 11],   // amber
+    [239, 68, 68],    // red
+    [139, 92, 246],   // purple
+    [236, 72, 153],   // pink
+    [14, 165, 233],   // sky
+    [34, 197, 94]     // emerald
+  ];
+  const [r, g, b] = colors[i % colors.length];
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+// ==========================================
+// Render: Step 3 硬件 + 显存条
+// ==========================================
+function renderHardwareInfo() {
+  const ctx = getComputeContext();
+  const m = getActiveModel();
+  const d = deriveModelConstants(m);
+
+  // 单实例总 HBM
+  const hbmPerInstance = state.gpusPerInstance * state.hbmPerGpu * 1073741824;  // bytes
+  const weightBytes = d.weightBytesPerInstance;
+  const memFreeForKV = hbmPerInstance - weightBytes;
+  const memUtilizationPct = (weightBytes / hbmPerInstance) * 100;
+
+  // 计算能装多少 1M tokens
+  const tokensCanFit = memFreeForKV / d.kvPerTokenBytes;
+
+  // 显存条
+  const weightPct = Math.max(0, weightBytes / hbmPerInstance * 100);
+  const freePct = 100 - weightPct;
+  const canDeploy = weightBytes < hbmPerInstance;
+
+  const memBar = `
+    <div style="width:100%; height:36px; border:1px solid #d1d5db; border-radius:4px; display:flex; overflow:hidden; font-family:monospace; font-size:12px;">
+      <div style="width:${weightPct}%; background:#3b82f6; color:white; display:flex; align-items:center; justify-content:center; padding:0 8px;">
+        ${weightPct > 12 ? `权重 ${(weightBytes/1073741824).toFixed(0)} GiB` : ""}
+      </div>
+      <div style="width:${freePct}%; background:#d1fae5; color:#065f46; display:flex; align-items:center; justify-content:center; padding:0 8px;">
+        ${freePct > 12 ? `KV 可用 ${(memFreeForKV/1073741824).toFixed(0)} GiB` : ""}
+      </div>
+    </div>
+  `;
+
+  const warnHtml = !canDeploy ? `<div class="error-box mt-2">❌ 权重 ${(weightBytes/1073741824).toFixed(0)} GB 超过单实例 HBM ${(hbmPerInstance/1073741824).toFixed(0)} GB，无法部署</div>`
+                : weightPct > 90 ? `<div class="warn-box mt-2">⚠️ 权重占 ${weightPct.toFixed(0)}% HBM，KV 空间紧张</div>` : "";
+
+  const rows = [
+    { label: "16K", T: 16384 }, { label: "64K", T: 65536 },
+    { label: "256K", T: 262144 }, { label: "1M", T: 1048576 }
+  ].map(p => {
+    const G = perTokenFLOPs(p.T, 0.9);
+    const X = ctx.effPeakPerInstance * 1e6 / G;
+    return { ...p, G, X };
+  });
+
+  document.getElementById("hardwareInfo").innerHTML = `
+  <div class="grid grid-cols-4 gap-4 mb-3">
+    <div class="info-box">
+      <div class="metric-label">单实例峰值</div>
+      <div class="metric-value">${ctx.peakPerInstance.toFixed(1)} PFLOPS</div>
+      <div class="hint">${ctx.gpusPerInstance} × ${state.peakPerGpu}</div>
+    </div>
+    <div class="info-box">
+      <div class="metric-label">单实例有效算力</div>
+      <div class="metric-value text-blue-700">${ctx.effPeakPerInstance.toFixed(2)} PFLOPS</div>
+      <div class="hint">× MFU ${(state.mfu * 100).toFixed(0)}%</div>
+    </div>
+    <div class="info-box">
+      <div class="metric-label">单实例总 HBM</div>
+      <div class="metric-value">${(hbmPerInstance/1073741824).toFixed(0)} GB</div>
+      <div class="hint">${state.gpusPerInstance} × ${state.hbmPerGpu} GB</div>
+    </div>
+    <div class="info-box">
+      <div class="metric-label">KV 可装 tokens</div>
+      <div class="metric-value text-green-700">${(tokensCanFit/1e6).toFixed(2)} M</div>
+      <div class="hint">${(memFreeForKV/1073741824).toFixed(0)} GB / ${(d.kvPerTokenBytes/1024).toFixed(1)} KB</div>
+    </div>
+  </div>
+
+  <div class="info-box mb-3">
+    <div class="metric-label mb-2">💻 单实例 HBM 分布</div>
+    ${memBar}
+    <div class="text-xs mt-2">
+      <span style="display:inline-block; width:12px; height:12px; background:#3b82f6; border-radius:2px; vertical-align:middle;"></span>
+      权重 ${(weightBytes/1073741824).toFixed(1)} GiB (${weightPct.toFixed(0)}%)
+      ·
+      <span style="display:inline-block; width:12px; height:12px; background:#d1fae5; border-radius:2px; vertical-align:middle;"></span>
+      KV 可用 ${(memFreeForKV/1073741824).toFixed(1)} GiB (${freePct.toFixed(0)}%)
+    </div>
+    ${warnHtml}
+  </div>
+
+  <div class="info-box">
+    <div class="metric-label mb-2">🚀 单实例 Prefill 吞吐（h=0.9）</div>
+    <div class="grid grid-cols-4 gap-3">
+      ${rows.map(p => `
+        <div class="text-center border-r last:border-r-0 pr-3">
+          <div class="hint">${p.label} context</div>
+          <div class="metric-value text-green-700">${Math.round(p.X).toLocaleString()}</div>
+          <div class="hint">tokens/s · G=${p.G.toFixed(0)}</div>
+        </div>`).join("")}
+    </div>
+  </div>`;
+}
+
+// ==========================================
+// Render: Step 4 Workload
+// ==========================================
+function renderBuckets() {
+  const tbody = document.getElementById("bucketRows");
+  tbody.innerHTML = "";
+  state.buckets.forEach((b, idx) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><input type="text" value="${b.name}" class="w-full"
+            onchange="updateBucket(${idx}, 'name', this.value)"></td>
+      <td><input type="number" value="${b.T}" class="w-full"
+            onchange="updateBucket(${idx}, 'T', parseFloat(this.value))"></td>
+      <td><input type="number" value="${b.h}" step="0.01" class="w-full"
+            onchange="updateBucket(${idx}, 'h', parseFloat(this.value))"></td>
+      <td><button onclick="removeBucket(${idx})" class="text-red-600 text-sm">删</button></td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function renderWorkloadInfo() {
+  if (state.buckets.length === 0) {
+    document.getElementById("workloadInfo").innerHTML =
+      `<div class="text-gray-500 text-sm">👆 加桶后展示单实例 prefill 吞吐和基础带宽</div>`;
+    return;
+  }
+  const results = state.buckets.map(computeBucket);
+  const rows = results.map(b => `
+    <tr>
+      <td class="font-medium">${b.name}</td>
+      <td class="font-mono">${b.T.toLocaleString()}</td>
+      <td class="font-mono">${b.h.toFixed(3)}</td>
+      <td class="font-mono">${b.amp.toFixed(2)}</td>
+      <td class="font-mono">${b.G.toFixed(1)}</td>
+      <td class="font-mono">${Math.round(b.X).toLocaleString()}</td>
+      <td class="font-mono text-green-700">${b.writeBW.toFixed(2)}</td>
+      <td class="font-mono text-orange-600">${b.readRawBW.toFixed(2)}</td>
+    </tr>`).join("");
+  document.getElementById("workloadInfo").innerHTML = `
+  <div class="info-box">
+    <div class="metric-label mb-2">🎯 每桶单实例数值（未折减本地命中）</div>
+    <table class="w-full">
+      <thead><tr>
+        <th>桶</th><th>T</th><th>h</th><th>h/(1-h)</th>
+        <th>G<br><span class="hint font-normal">GFLOPs/tok</span></th>
+        <th>X<br><span class="hint font-normal">tokens/s</span></th>
+        <th>Write BW<br><span class="hint font-normal">GiB/s</span></th>
+        <th>Read raw BW<br><span class="hint font-normal">GiB/s</span></th>
+      </tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>`;
+}
+
+// ==========================================
+// Render: Step 5 h_local + Chart + 表
+// ==========================================
+function renderHLocalChips() {
+  const c = document.getElementById("hLocalChips");
+  c.innerHTML = "";
+  state.hLocalValues.forEach((hl, idx) => {
+    const chip = document.createElement("div");
+    chip.className = "bg-blue-100 text-blue-800 px-3 py-1 rounded flex items-center gap-2 text-sm";
+    chip.innerHTML = `<span class="font-mono">${hl}</span>
+      <button onclick="removeHLocal(${idx})" class="text-red-600 hover:text-red-800 font-bold">×</button>`;
+    c.appendChild(chip);
+  });
+}
+
+function renderResultTable() {
+  const results = state.buckets.map(computeBucket);
+  const multiplier = state.viewMode === "machine" ? state.dp : 1;
+  const modeLabel = state.viewMode === "machine" ? "单机" : "单实例";
+  const hLocalHeaders = state.hLocalValues.map(hl =>
+    `<th>外读 @<br>h_local=${hl}<br><span class="hint font-normal">GiB/s</span></th>`
+  ).join("");
+  let html = `
+    <thead><tr>
+      <th>桶</th><th>T</th><th>h</th>
+      <th>G<br><span class="hint font-normal">GFLOPs/tok</span></th>
+      <th>X (${modeLabel})<br><span class="hint font-normal">tokens/s</span></th>
+      <th>Write BW<br><span class="hint font-normal">GiB/s</span></th>
+      <th>Read raw<br><span class="hint font-normal">GiB/s</span></th>
+      ${hLocalHeaders}
+    </tr></thead><tbody>`;
+  results.forEach(b => {
+    const X = b.X * multiplier;
+    const write = b.writeBW * multiplier;
+    const readRaw = b.readRawBW * multiplier;
+    const cells = b.extRead.map(e =>
+      `<td class="font-mono text-blue-700">${(e.bw * multiplier).toFixed(2)}</td>`
+    ).join("");
+    html += `
+      <tr>
+        <td class="font-medium">${b.name}</td>
+        <td class="font-mono">${b.T.toLocaleString()}</td>
+        <td class="font-mono">${b.h.toFixed(3)}</td>
+        <td class="font-mono">${b.G.toFixed(1)}</td>
+        <td class="font-mono">${Math.round(X).toLocaleString()}</td>
+        <td class="font-mono text-green-700">${write.toFixed(2)}</td>
+        <td class="font-mono text-orange-600">${readRaw.toFixed(2)}</td>
+        ${cells}
+      </tr>`;
+  });
+  html += "</tbody>";
+  document.getElementById("resultTable").innerHTML = html;
+}
+
+function renderBwChart() {
+  if (state.buckets.length === 0) return;
+  const results = state.buckets.map(computeBucket);
+  const mult = state.viewMode === "machine" ? state.dp : 1;
+  const labels = results.map(b => b.name);
+
+  // Datasets: Write + each h_local
+  const datasets = [
+    {
+      label: "Write BW",
+      data: results.map(b => b.writeBW * mult),
+      backgroundColor: "rgba(34, 197, 94, 0.8)",
+      borderColor: "rgba(22, 163, 74, 1)",
+      borderWidth: 1
+    }
+  ];
+  // Add Read raw (as dashed outline)
+  datasets.push({
+    label: "Read raw (if all remote)",
+    data: results.map(b => b.readRawBW * mult),
+    backgroundColor: "rgba(251, 146, 60, 0.3)",
+    borderColor: "rgba(234, 88, 12, 1)",
+    borderWidth: 1
+  });
+  // Add external read for each h_local
+  state.hLocalValues.forEach((hl, i) => {
+    const alpha = 0.8 - i * 0.15;
+    datasets.push({
+      label: `外读 @ h_local=${hl}`,
+      data: results.map(b => b.extRead[i].bw * mult),
+      backgroundColor: `rgba(59, 130, 246, ${Math.max(0.3, alpha)})`,
+      borderColor: "rgba(37, 99, 235, 1)",
+      borderWidth: 1
+    });
+  });
+
+  const ctx = document.getElementById("bwChart");
+  if (bwChart) bwChart.destroy();
+  bwChart = new Chart(ctx, {
+    type: "bar",
+    data: { labels, datasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { position: "top" },
+        tooltip: {
+          callbacks: {
+            label: (c) => `${c.dataset.label}: ${c.parsed.y.toFixed(2)} GiB/s`
+          }
+        }
+      },
+      scales: {
+        y: { beginAtZero: true, title: { display: true, text: "带宽 (GiB/s)" } },
+        x: { title: { display: true, text: "桶 (context length)" } }
+      }
+    }
+  });
+}
+
+// ==========================================
+// 主入口
+// ==========================================
+function renderAll() {
+  renderModelInfo();
+  renderDeploymentInfo();
+  renderHardwareInfo();
+  renderBuckets();
+  renderWorkloadInfo();
+  renderHLocalChips();
+  renderResultTable();
+  renderBwChart();
+  renderOverviewViz();
+}
+
+// ==========================================
+// Render: Overview Visualization（流量一览）
+// ==========================================
+function populateVizSelectors() {
+  const bucketSel = document.getElementById("vizBucket");
+  bucketSel.innerHTML = "";
+  state.buckets.forEach((b, idx) => {
+    const opt = document.createElement("option");
+    opt.value = idx;
+    opt.textContent = `${b.name} (T=${b.T.toLocaleString()})`;
+    bucketSel.appendChild(opt);
+  });
+  if (!bucketSel.dataset.init) {
+    bucketSel.addEventListener("change", renderOverviewViz);
+    bucketSel.dataset.init = "1";
+  }
+
+  const hlocalSel = document.getElementById("vizHLocal");
+  hlocalSel.innerHTML = "";
+  state.hLocalValues.forEach((hl, idx) => {
+    const opt = document.createElement("option");
+    opt.value = idx;
+    opt.textContent = hl;
+    hlocalSel.appendChild(opt);
+  });
+  if (!hlocalSel.dataset.init) {
+    hlocalSel.addEventListener("change", renderOverviewViz);
+    hlocalSel.dataset.init = "1";
+  }
+}
+
+function renderOverviewViz() {
+  populateVizSelectors();
+  if (state.buckets.length === 0 || state.hLocalValues.length === 0) {
+    document.getElementById("overviewViz").innerHTML =
+      `<div class="text-gray-500 text-sm">需要至少 1 个桶和 1 个 h_local 值</div>`;
+    return;
+  }
+
+  const bucketSel = document.getElementById("vizBucket");
+  const hlocalSel = document.getElementById("vizHLocal");
+  const bucketIdx = parseInt(bucketSel.value || 0);
+  const hlocalIdx = parseInt(hlocalSel.value || 0);
+  const b = computeBucket(state.buckets[bucketIdx]);
+  const hLocal = state.hLocalValues[hlocalIdx];
+  const extReadBW = b.readRawBW * (1 - hLocal);
+
+  const m = getActiveModel();
+  const d = deriveModelConstants(m);
+  const ctx = getComputeContext();
+  const hbmPerInstanceBytes = state.gpusPerInstance * state.hbmPerGpu * 1073741824;
+  const weightBytes = d.weightBytesPerInstance;
+  const kvFreeBytes = hbmPerInstanceBytes - weightBytes;
+  const weightPct = Math.max(0, Math.min(100, weightBytes / hbmPerInstanceBytes * 100));
+  const freePct = 100 - weightPct;
+  // KV occupancy inside the free area (estimate: used by max 1 session of T tokens)
+  const kvUsedBytes = Math.min(kvFreeBytes, d.kvPerTokenBytes * b.T);
+  const kvUsedPct = kvUsedBytes / hbmPerInstanceBytes * 100;
+  const trueFreePct = 100 - weightPct - kvUsedPct;
+
+  const mult = state.viewMode === "machine" ? state.dp : 1;
+  const modeLabel = state.viewMode === "machine" ? `单机 (×${state.dp})` : "单实例";
+
+  // Per-token bytes
+  const writePerTokKB = d.kvPerTokenKB;
+  const readRawPerTokKB = writePerTokKB * b.amp;
+  const readExtPerTokKB = readRawPerTokKB * (1 - hLocal);
+
+  document.getElementById("overviewViz").innerHTML = `
+    <div style="width: 100%;">
+
+      <!-- 视角切换提示 -->
+      <div style="text-align:center; color:#6b7280; font-size:12px; margin-bottom:8px;">
+        视角：<b>${modeLabel}</b> | 桶：<b>${b.name}</b> | h_local=<b>${hLocal}</b>
+      </div>
+
+      <!-- Request -->
+      <div style="background: #e0e7ff; border: 2px solid #6366f1; padding: 10px 16px; border-radius: 8px; text-align: center;">
+        💬 <b>Request</b>: T=${b.T.toLocaleString()} tokens, h=${b.h.toFixed(3)}
+        <div style="font-size:11px; color:#4f46e5; margin-top:2px;">
+          输入里 ${(b.h*100).toFixed(1)}% 是历史 (${Math.round(b.T*b.h).toLocaleString()} tok)，${((1-b.h)*100).toFixed(1)}% 新 append (${Math.round(b.T*(1-b.h)).toLocaleString()} tok)
+        </div>
+      </div>
+
+      <div style="text-align: center; font-size: 22px; color: #6366f1; line-height: 1.2;">↓</div>
+
+      <!-- Compute -->
+      <div style="border: 2px solid #3b82f6; background: #eff6ff; border-radius: 8px; padding: 12px;">
+        <div style="font-weight: 600; font-size: 14px; color: #1e40af;">⚙️ GPU Compute (${ctx.gpusPerInstance} GPU)</div>
+        <div style="margin-top: 6px; font-family: monospace; font-size: 13px;">
+          ${ctx.peakPerInstance.toFixed(1)} PFLOPS × MFU ${(state.mfu*100).toFixed(0)}% = <b>${ctx.effPeakPerInstance.toFixed(2)} PFLOPS</b>
+        </div>
+        <div style="margin-top: 4px; font-size: 13px;">
+          📊 Prefill 速率: <b style="color:#059669">${(b.X * mult).toLocaleString(undefined, {maximumFractionDigits: 0})} tokens/s</b>
+          <span style="color:#6b7280;"> (每 token ${b.G.toFixed(0)} GFLOPs)</span>
+        </div>
+      </div>
+
+      <div style="text-align: center; font-size: 22px; color: #3b82f6; line-height: 1.2;">↓</div>
+
+      <!-- Per-token ledger -->
+      <div style="background:#f9fafb; border: 1px dashed #9ca3af; border-radius:6px; padding:8px 12px; text-align:center; font-size:13px;">
+        📐 <b>每 1 个新 token</b>:
+        <span style="color:#059669;">Write ${writePerTokKB.toFixed(1)} KB</span>
+        &nbsp;·&nbsp;
+        <span style="color:#ea580c;">Read raw ${readRawPerTokKB.toFixed(0)} KB</span>
+        （历史${b.amp.toFixed(1)}×）
+        &nbsp;×&nbsp;(1−${hLocal}) =
+        <span style="color:#2563eb;"><b>${readExtPerTokKB.toFixed(0)} KB 远端读</b></span>
+      </div>
+
+      <div style="text-align: center; font-size: 22px; color: #6b7280; line-height: 1.2;">↓</div>
+
+      <!-- HBM -->
+      <div style="border: 2px solid #10b981; background:#ecfdf5; border-radius: 8px; padding: 12px;">
+        <div style="font-weight: 600; font-size: 14px; color: #047857;">
+          📦 HBM ${(hbmPerInstanceBytes/1073741824).toFixed(0)} GiB / 单实例
+        </div>
+        <div style="display: flex; height: 36px; border: 1px solid #ccc; border-radius: 4px; overflow: hidden; margin-top: 6px; font-family:monospace; font-size:11px;">
+          <div style="width: ${weightPct}%; background: #3b82f6; color: white; display: flex; align-items: center; justify-content: center;">
+            ${weightPct > 10 ? `权重 ${(weightBytes/1073741824).toFixed(0)} GiB` : ""}
+          </div>
+          <div style="width: ${kvUsedPct}%; background: #a7f3d0; color: #065f46; display: flex; align-items: center; justify-content: center;">
+            ${kvUsedPct > 5 ? `KV ${(kvUsedBytes/1073741824).toFixed(1)} GiB` : ""}
+          </div>
+          <div style="width: ${trueFreePct}%; background: #f3f4f6; color: #6b7280; display: flex; align-items: center; justify-content: center;">
+            ${trueFreePct > 10 ? `Free ${(kvFreeBytes/1073741824 - kvUsedBytes/1073741824).toFixed(0)} GiB` : ""}
+          </div>
+        </div>
+        <div style="font-size: 11px; color:#6b7280; margin-top:4px;">
+          KV 用量按 ${b.T.toLocaleString()} token × ${(d.kvPerTokenKB).toFixed(1)} KB 估算（单 session）
+        </div>
+      </div>
+
+      <!-- 流量箭头 bank -->
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px;">
+        <div style="text-align: center; background: #dcfce7; border: 2px solid #22c55e; padding: 10px; border-radius: 6px;">
+          <div style="font-size: 24px; line-height: 1;">↓</div>
+          <div style="font-size: 11px; color: #166534; margin-top:2px;">Write</div>
+          <div style="font-size: 20px; font-weight: 700; color: #166534; font-family: monospace;">
+            ${(b.writeBW * mult).toFixed(2)} GiB/s
+          </div>
+          <div style="font-size: 10px; color: #4b5563;">所有新 KV 都写远端</div>
+        </div>
+        <div style="text-align: center; background: #ffedd5; border: 2px solid #fb923c; padding: 10px; border-radius: 6px;">
+          <div style="font-size: 24px; line-height: 1;">↑</div>
+          <div style="font-size: 11px; color: #9a3412; margin-top:2px;">Read (外部)</div>
+          <div style="font-size: 20px; font-weight: 700; color: #9a3412; font-family: monospace;">
+            ${(extReadBW * mult).toFixed(2)} GiB/s
+          </div>
+          <div style="font-size: 10px; color: #4b5563;">
+            ${((1-hLocal)*100).toFixed(0)}% miss × raw ${(b.readRawBW * mult).toFixed(1)} GiB/s
+          </div>
+        </div>
+      </div>
+
+      <!-- External Storage -->
+      <div style="border: 2px solid #f97316; background: #fff7ed; border-radius: 8px; padding: 12px; margin-top: 8px; text-align:center;">
+        <div style="font-weight: 600; font-size: 14px; color: #9a3412;">🌐 External KV Storage</div>
+        <div style="font-size: 12px; color: #6b7280; margin-top: 4px;">
+          持久化 prefix cache · 通过网络访问
+        </div>
+        <div style="margin-top: 6px; font-family: monospace; font-size: 13px;">
+          总带宽需求: <b style="color:#9a3412">${((b.writeBW + extReadBW) * mult).toFixed(2)} GiB/s</b>
+          = ${(((b.writeBW + extReadBW) * mult) * 8).toFixed(0)} Gbps
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function populateKVPrecisionSelect() {
+  const m = getActiveModel();
+  const sel = document.getElementById("kvPrecisionMode");
+  sel.innerHTML = "";
+  const presets = KV_PRECISION_PRESETS[m.computeType];
+  if (!presets) return;
+  Object.entries(presets).forEach(([id, p]) => {
+    const opt = document.createElement("option");
+    opt.value = id;
+    opt.textContent = p.label;
+    sel.appendChild(opt);
+  });
+  sel.value = state.kvPrecisionMode in presets ? state.kvPrecisionMode : Object.keys(presets)[0];
+  state.kvPrecisionMode = sel.value;
+}
+
+function initDropdowns() {
+  const modelSel = document.getElementById("modelId");
+  Object.entries(MODELS).forEach(([id, m]) => {
+    const opt = document.createElement("option");
+    opt.value = id;
+    opt.textContent = `${m.displayName} — ${m.architecture}`;
+    modelSel.appendChild(opt);
+  });
+  const gpuSel = document.getElementById("gpuPreset");
+  Object.entries(GPUS).forEach(([id, g]) => {
+    const opt = document.createElement("option");
+    opt.value = id;
+    opt.textContent = `${g.name} — ${g.peak} PFLOPS, ${g.hbm} GB`;
+    gpuSel.appendChild(opt);
+  });
+  populateKVPrecisionSelect();
+}
+
+function applyPresetDefaults(modelId) {
+  const m = MODELS[modelId];
+  if (!m || !m.defaultDeploy) return;
+  state.gpusPerInstance = m.defaultDeploy.gpusPerInstance;
+  state.dp = m.defaultDeploy.dp;
+  document.getElementById("gpusPerInstance").value = state.gpusPerInstance;
+  document.getElementById("dp").value = state.dp;
+}
+
+function bindInputs() {
+  document.getElementById("modelId").addEventListener("change", (e) => {
+    state.modelId = e.target.value;
+    state.customArch = null; state.customCompute = null;
+    applyPresetDefaults(state.modelId);
+    populateKVPrecisionSelect();
+    renderAll();
+  });
+  document.getElementById("kvPrecisionMode").addEventListener("change", (e) => {
+    state.kvPrecisionMode = e.target.value; renderAll();
+  });
+  document.getElementById("weightPrecision").addEventListener("change", (e) => {
+    state.weightPrecision = e.target.value; renderAll();
+  });
+  document.getElementById("gpuPreset").addEventListener("change", (e) => {
+    state.gpuPresetId = e.target.value;
+    if (state.gpuPresetId !== "custom") {
+      state.peakPerGpu = GPUS[state.gpuPresetId].peak;
+      state.hbmPerGpu = GPUS[state.gpuPresetId].hbm;
+      document.getElementById("peakPerGpu").value = state.peakPerGpu;
+      document.getElementById("hbmPerGpu").value = state.hbmPerGpu;
+    }
+    renderAll();
+  });
+  ["peakPerGpu", "hbmPerGpu", "mfu", "gpusPerInstance", "dp"].forEach(id => {
+    document.getElementById(id).addEventListener("input", (e) => {
+      state[id] = parseFloat(e.target.value); renderAll();
+    });
+  });
+  document.querySelectorAll('.tab-btn[data-tab]').forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll('.tab-btn[data-tab]').forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      const tab = btn.dataset.tab;
+      document.getElementById("tab-preset").classList.toggle("hidden", tab !== "preset");
+      document.getElementById("tab-json").classList.toggle("hidden", tab !== "json");
+    });
+  });
+  document.querySelectorAll('.tab-btn[data-view]').forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll('.tab-btn[data-view]').forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      state.viewMode = btn.dataset.view;
+      renderResultTable(); renderBwChart();
+    });
+  });
+}
+
+function updateBucket(idx, field, value) {
+  state.buckets[idx][field] = value;
+  renderWorkloadInfo(); renderResultTable(); renderBwChart();
+}
+function removeBucket(idx) { state.buckets.splice(idx, 1); renderAll(); }
+function addBucket() { state.buckets.push({ name: "新桶", T: 10000, h: 0.9 }); renderAll(); }
+function clearBuckets() { state.buckets = []; renderAll(); }
+function loadPresetWorkload() { state.buckets = DEFAULT_BUCKETS.map(b => ({...b})); renderAll(); }
+function addHLocal() {
+  const input = document.getElementById("newHLocal");
+  const v = parseFloat(input.value);
+  if (!isNaN(v) && v >= 0 && v <= 1 && !state.hLocalValues.includes(v)) {
+    state.hLocalValues.push(v); state.hLocalValues.sort((a, b) => a - b);
+    input.value = ""; renderAll();
+  }
+}
+function removeHLocal(idx) { state.hLocalValues.splice(idx, 1); renderAll(); }
+function loadDefaultHLocal() { state.hLocalValues = [0.6, 0.7, 0.8, 0.9]; renderAll(); }
+
+function exportCSV() {
+  const results = state.buckets.map(computeBucket);
+  const mult = state.viewMode === "machine" ? state.dp : 1;
+  const headers = ["桶", "T", "h", "h/(1-h)", "avg_pos", "G (GFLOPs/tok)",
+                   "X (tokens/s)", "Write BW (GiB/s)", "Read raw (GiB/s)",
+                   ...state.hLocalValues.map(hl => `外读 h_local=${hl} (GiB/s)`)];
+  const rows = results.map(b => [b.name, b.T, b.h, b.amp.toFixed(2), Math.round(b.avgPos),
+    b.G.toFixed(2), Math.round(b.X * mult),
+    (b.writeBW * mult).toFixed(2), (b.readRawBW * mult).toFixed(2),
+    ...b.extRead.map(e => (e.bw * mult).toFixed(2))]);
+  const csv = [headers, ...rows].map(r => r.join(",")).join("\n");
+  const blob = new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = `bw_${state.modelId}_${state.viewMode}_${Date.now()}.csv`;
+  a.click(); URL.revokeObjectURL(url);
+}
+
+initDropdowns();
+bindInputs();
+applyPresetDefaults("glm-5");
+renderAll();
+</script>
+
+</body>
+</html>
